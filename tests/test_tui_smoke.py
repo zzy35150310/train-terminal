@@ -183,6 +183,34 @@ class TuiSmokeTest(unittest.TestCase):
             ]
             self.assertEqual([e["id"] for e in entries], [1])
 
+    def test_train_and_chat_in_tui(self):
+        with tempfile.TemporaryDirectory() as td:
+            data_path = Path(td) / "dataset.jsonl"
+            out_dir = Path(td) / "exports"
+            res = subprocess.run(
+                [sys.executable, str(ENTRY), "add-sft", "你的名字叫什么", "我的名字叫小模型", "--data", str(data_path)],
+                capture_output=True,
+                text=True,
+                cwd=str(ROOT),
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            tui = TuiProc(data_path, out_dir)
+            time.sleep(0.6)
+            tui.send("5", 0.3)  # 训练模型
+            tui.send("\r", 0.8)  # 开始训练
+            tui.send("\x1b", 0.3)  # 回主菜单
+            tui.send("6", 0.3)  # 试聊
+            tui.send("你的名字叫什么", 0.3)
+            tui.send("\r", 0.5)
+            self.assertTrue((Path(td) / "tiny-model.json").exists())
+            tui.send("\x1b", 0.3)
+            tui.send("q", 0.3)
+            rc = tui.wait()
+            out = tui.output()
+            self.assertEqual(rc, 0, msg=out[-2000:])
+            self.assertNotIn("Traceback", out)
+            self.assertIn("我的名字叫小模型", out)
+
     def test_quit_with_ctrl_c(self):
         with tempfile.TemporaryDirectory() as td:
             tui = TuiProc(Path(td) / "dataset.jsonl", Path(td) / "exports")

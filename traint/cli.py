@@ -9,6 +9,14 @@ from . import __version__
 from . import textutil as tu
 from .formats import FORMATS, FORMAT_MAP, ExportError, count_for, empty_hint, export_format
 from .store import TYPE_LABELS, Store, StoreError
+from .tinymodel import (
+    MODEL_FILENAME,
+    TinyModelError,
+    answer as tiny_answer,
+    load_model,
+    model_path_for,
+    train_model,
+)
 
 
 def _root_dir() -> Path:
@@ -26,6 +34,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--out-dir",
         default=argparse.SUPPRESS,
         help="导出目录（默认 exports/）",
+    )
+    common.add_argument(
+        "--model",
+        default=argparse.SUPPRESS,
+        help="微型模型文件路径（默认 data/tiny-model.json）",
     )
 
     parser = argparse.ArgumentParser(
@@ -63,6 +76,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", "-o", default=None, help="输出文件路径（仅单格式时可用）")
 
     sub.add_parser("formats", parents=[common], help="查看支持的导出格式")
+
+    sub.add_parser("train", parents=[common], help="用当前语料从零训练微型模型（不下载底座模型）")
+    p = sub.add_parser("chat", parents=[common], help="和训练好的微型模型聊一句")
+    p.add_argument("question", nargs="?", help="直接问一个问题；不填则进入连续问答")
 
     return parser
 
@@ -103,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     root = _root_dir()
     data_path = Path(getattr(ns, "data", None) or (root / "data" / "dataset.jsonl")).expanduser()
     out_dir = Path(getattr(ns, "out_dir", None) or (root / "exports")).expanduser()
+    model_path = Path(getattr(ns, "model", None) or model_path_for(data_path)).expanduser()
 
     if cmd == "formats":
         print("支持的导出格式：")
@@ -179,6 +197,56 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "stats":
         _print_stats(store)
+        return 0
+
+    if cmd == "train":
+        try:
+            model = train_model(store, model_path)
+        except TinyModelError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        print("训练完成（从零训练的微型问答模型，未下载任何底座模型）")
+        print(
+            f"  语料 {model['source_count']} 条 → 问答对 {len(model['pairs'])} 个"
+            f" · 字符表 {model['vocab_size']} 个 · 字符上下文 {model['ngram_contexts']} 个"
+        )
+        print(f"  模型文件：{model_path}")
+        return 0
+
+    if cmd == "chat":
+        try:
+            model = load_model(model_path)
+        except TinyModelError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        if model is None:
+            print(f"还没有训练好的模型（{MODEL_FILENAME}）。先运行：train_terminal.py train", file=sys.stderr)
+            return 1
+
+        def _show(q: str) -> None:
+            res = tiny_answer(model, q)
+            print(f"模型 [{res['mode']}] ▸ {res['answer']}")
+            if res["matched_prompt"] and res["mode"] != "精确命中":
+                print(f"  （最相近的问题：{res['matched_prompt']}）")
+
+        if ns.question:
+            _show(ns.question)
+            return 0
+        if not sys.stdin.isatty():
+            print("请把问题直接跟在 chat 后面，例如：train_terminal.py chat \"你的名字叫什么\"", file=sys.stderr)
+            return 2
+        print("和微型模型试聊：输入问题后回车，输入 q 退出。")
+        while True:
+            try:
+                q = input("你 ▸ ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if q in ("q", "quit", "exit", "退出"):
+                break
+            if not q:
+                continue
+            _show(q)
         return 0
 
     if cmd == "export":

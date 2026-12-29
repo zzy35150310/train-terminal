@@ -11,6 +11,13 @@ from . import __version__
 from . import textutil as tu
 from .formats import FORMATS, ExportError, count_for, export_format
 from .store import TYPE_LABELS, Entry, Store, StoreError
+from .tinymodel import (
+    TinyModelError,
+    answer as tiny_answer,
+    load_model,
+    model_path_for,
+    train_model,
+)
 
 PAIR_ACCENT = 1
 PAIR_OK = 2
@@ -555,12 +562,14 @@ class App:
 
 class MenuScreen(Screen):
     title = "主菜单"
-    hints = "↑↓ 或 j/k 选择 · Enter 打开 · 数字键 1-4 直达 · q 退出"
+    hints = "↑↓ 或 j/k 选择 · Enter 打开 · 数字键 1-6 直达 · q 退出"
     ITEMS = [
         ("1", "预训练 · 拆句", "输入一句话，拆成「题目 → 答案」，练模型接着往下写"),
         ("2", "后训练 · 问答", "输入「问题 + 答案」，练模型一问一答"),
         ("3", "语料库", "查看、检查、删除已录入的语料"),
         ("4", "导出", "导出 mlx-lm / LLaMA-Factory 等框架能直接读的文件"),
+        ("5", "训练模型", "用当前语料从零训练一个微型模型（不下载底座模型）"),
+        ("6", "试聊", "问训练好的微型模型，看它怎么回答"),
     ]
 
     def __init__(self, app):
@@ -605,7 +614,7 @@ class MenuScreen(Screen):
         if isinstance(key, str):
             if key in ("q", "Q"):
                 self.app.quit()
-            elif key in ("1", "2", "3", "4"):
+            elif key in ("1", "2", "3", "4", "5", "6"):
                 self.open(int(key) - 1)
             elif key == "j":
                 self.sel = (self.sel + 1) % len(self.ITEMS)
@@ -631,6 +640,10 @@ class MenuScreen(Screen):
             app.switch(LibraryScreen(app))
         elif index == 3:
             app.switch(ExportScreen(app))
+        elif index == 4:
+            app.switch(TrainScreen(app))
+        elif index == 5:
+            app.switch(ChatScreen(app))
 
 
 # ---------------------------------------------------------------------------
@@ -1042,6 +1055,172 @@ class LibraryScreen(Screen):
         elif key == curses.KEY_DC:
             self.pending_delete = entries[self.sel].id
             self.app.flash(f"确定删除 #{self.pending_delete} 吗？按 y 确认，其他键取消", "warn")
+
+
+# ---------------------------------------------------------------------------
+# 训练模型 & 试聊（从零训练的微型模型）
+# ---------------------------------------------------------------------------
+
+
+class TrainScreen(Screen):
+    title = "训练模型"
+    HINTS = "Enter 开始训练 · Esc 返回主菜单"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.model_path = model_path_for(app.data_path)
+        self.model = None
+        self.error = None
+        self._reload()
+        self.hints = self.HINTS
+
+    def _reload(self):
+        try:
+            self.model = load_model(self.model_path)
+            self.error = None
+        except TinyModelError as exc:
+            self.model = None
+            self.error = str(exc)
+
+    def draw(self, win, top, bottom, width):
+        y = top
+        put(win, y, 2, "训练模型 · 从零练一个微型模型", curses.A_BOLD | col(PAIR_ACCENT))
+        y += 2
+        put(win, y, 2, "不用下载底座模型：直接拿当前语料训练「问答记忆 + 字符 3-gram」小模型。", curses.A_DIM)
+        y += 1
+        put(win, y, 2, "它只会记住语料里学过的问答，问没学过的不会举一反三。", curses.A_DIM)
+        y += 2
+        st = self.app.store.stats()
+        put(win, y, 2, f"当前语料：共 {st.total_count} 条（预训练 {st.pretrain_count} · 后训练 {st.sft_count}）")
+        y += 1
+        put(win, y, 2, f"模型文件：{tu.truncate(str(self.model_path), max(10, width - 14))}", curses.A_DIM)
+        y += 2
+        if self.error:
+            put(win, y, 2, f"模型文件有问题：{tu.truncate(self.error, max(10, width - 20))}", col(PAIR_ERR))
+        elif self.model:
+            m = self.model
+            put(win, y, 2, f"上次训练：{m.get('trained_at', '').replace('T', ' ')}", col(PAIR_OK))
+            y += 1
+            put(
+                win,
+                y,
+                2,
+                f"学到 {len(m.get('pairs', []))} 个问答对 · 字符表 {m.get('vocab_size', 0)} 个"
+                f" · 字符上下文 {m.get('ngram_contexts', 0)} 个",
+            )
+        else:
+            put(win, y, 2, "还没有训练过。按 Enter 开始训练（一般一两秒完成）。", col(PAIR_WARN))
+        y += 2
+        if y < bottom - 1:
+            put(win, y, 2, "按 Enter 开始训练", curses.A_BOLD | col(PAIR_TITLE))
+            y += 1
+            put(win, y, 2, "训练完可以回主菜单选「6 试聊」直接问它。", curses.A_DIM)
+
+    def on_key(self, key):
+        if isinstance(key, str) and key in ("q", "b"):
+            self.app.back_to_menu()
+            return
+        if key == "\x1b":
+            self.app.back_to_menu()
+            return
+        if is_enter(key):
+            self.app.store.load()
+            try:
+                self.model = train_model(self.app.store, self.model_path)
+                self.error = None
+            except TinyModelError as exc:
+                self.error = str(exc)
+                self.app.flash(f"训练失败：{exc}", "err")
+                return
+            self.app.flash(f"训练完成：学到 {len(self.model['pairs'])} 个问答对，模型已保存", "ok")
+
+
+class ChatScreen(Screen):
+    title = "试聊"
+    HINTS = "输入问题 · Enter 发送 · Esc 返回主菜单"
+    X = 10
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.model_path = model_path_for(app.data_path)
+        self.model = None
+        self.error = None
+        self.inp = LineInput()
+        self.last: tuple[str, dict] | None = None
+        self._reload()
+        self.hints = self.HINTS
+
+    def _reload(self):
+        try:
+            self.model = load_model(self.model_path)
+            self.error = None
+        except TinyModelError as exc:
+            self.model = None
+            self.error = str(exc)
+
+    def draw(self, win, top, bottom, width):
+        y = top
+        put(win, y, 2, "试聊 · 和微型模型一问一答", curses.A_BOLD | col(PAIR_ACCENT))
+        y += 2
+        if self.error:
+            put(win, y, 2, f"模型文件有问题：{tu.truncate(self.error, max(10, width - 20))}", col(PAIR_ERR))
+            return
+        if self.model is None:
+            put(win, y, 2, "还没有训练好的模型。", col(PAIR_WARN))
+            y += 1
+            put(win, y, 2, "先按 Esc 回主菜单，选「5 训练模型」按 Enter 练一下，再回来问它。", curses.A_DIM)
+            return
+        input_y = bottom - 1
+        if self.last is None:
+            put(win, y, 2, "它已经学会了下面这些问题，可以照着问，也可以换种说法：", curses.A_DIM)
+            y += 1
+            prompts = [p["prompt"] for p in self.model.get("pairs", [])]
+            while y < input_y - 1 and prompts:
+                p = prompts.pop(0).replace("\n", " ")
+                put(win, y, 4, tu.truncate("· " + p, max(10, width - 8)), col(PAIR_WARN))
+                y += 1
+        else:
+            q, res = self.last
+            put(win, y, 2, "你 ▸", curses.A_BOLD | col(PAIR_WARN))
+            y = put_runs(win, y, self.X, max(8, width - self.X - 2), [(q, 0)], max_y=input_y - 1) + 1
+            if y >= input_y - 1:
+                y = max(top + 4, input_y - 3)
+            put(win, y, 2, "模型 ▸", curses.A_BOLD | col(PAIR_OK))
+            y = put_runs(win, y, self.X, max(8, width - self.X - 2), [(res["answer"], col(PAIR_OK))], max_y=input_y) + 1
+            if y <= input_y:
+                info = f"匹配方式：{res['mode']}"
+                if res.get("matched_prompt") and res["mode"] != "精确命中":
+                    mp = res["matched_prompt"].replace("\n", " ")
+                    info += f" · 最相近：{tu.truncate(mp, 24)}"
+                put(win, min(y, input_y - 1), 2, tu.truncate(info, max(10, width - 4)), curses.A_DIM)
+        put(win, input_y, 2, "问 ▸", curses.A_BOLD | col(PAIR_TITLE))
+        self.cursor = draw_line_input(
+            win,
+            input_y,
+            self.X,
+            max(8, width - self.X - 2),
+            self.inp,
+            placeholder="输入问题，回车发送；Esc 返回",
+        )
+
+    def on_key(self, key):
+        ev = self.inp.on_key(key)
+        if ev == "cancel":
+            self.app.back_to_menu()
+            return
+        if ev != "submit":
+            return
+        q = self.inp.text.strip()
+        if not q:
+            self.app.flash("先输入一个问题", "warn")
+            return
+        self._reload()
+        if self.model is None:
+            self.app.flash(self.error or "还没有训练好的模型，请先回主菜单选 5 训练模型", "warn")
+            return
+        res = tiny_answer(self.model, q)
+        self.last = (q, res)
+        self.inp = LineInput()
 
 
 # ---------------------------------------------------------------------------

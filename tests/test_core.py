@@ -11,6 +11,13 @@ sys.path.insert(0, str(ROOT))
 from traint import textutil as tu  # noqa: E402
 from traint.formats import FORMATS, FORMAT_MAP, ExportError, count_for, export_format  # noqa: E402
 from traint.store import Store, StoreError  # noqa: E402
+from traint.tinymodel import (  # noqa: E402
+    TinyModelError,
+    answer as tiny_answer,
+    generate,
+    load_model,
+    train_model,
+)
 
 
 class TextUtilTest(unittest.TestCase):
@@ -163,6 +170,38 @@ class FormatsTest(unittest.TestCase):
                 export_format(empty, "prompt", out)
             with self.assertRaises(ExportError):
                 export_format(store, "nope", out)
+
+
+class TinyModelTest(unittest.TestCase):
+    def test_train_answer_and_reload(self):
+        with tempfile.TemporaryDirectory() as td:
+            store = Store(Path(td) / "dataset.jsonl")
+            store.add("sft", "你的名字叫什么", "我的名字叫小模型")
+            store.add("sft", "为什么天空是蓝色的？", "因为蓝光更容易被散射。")
+            model_path = Path(td) / "tiny-model.json"
+            model = train_model(store, model_path)
+            self.assertTrue(model_path.exists())
+            self.assertEqual(len(model["pairs"]), 2)
+            self.assertGreater(model["vocab_size"], 0)
+
+            hit = tiny_answer(model, "你的名字叫什么")
+            self.assertEqual(hit["mode"], "精确命中")
+            self.assertEqual(hit["answer"], "我的名字叫小模型")
+
+            near = tiny_answer(model, "为什么天空是蓝的")
+            self.assertEqual(near["mode"], "最相近的问题")
+            self.assertEqual(near["answer"], "因为蓝光更容易被散射。")
+
+            miss = tiny_answer(model, "今天晚饭吃什么")
+            self.assertEqual(miss["mode"], "没学过")
+
+            loaded = load_model(model_path)
+            self.assertEqual(loaded["pairs"][0]["prompt"], "你的名字叫什么")
+            self.assertTrue(generate(model, "你的名字叫", max_new=8).startswith("你的名字叫"))
+
+            empty = Store(Path(td) / "empty.jsonl")
+            with self.assertRaises(TinyModelError):
+                train_model(empty, Path(td) / "empty-model.json")
 
 
 if __name__ == "__main__":
