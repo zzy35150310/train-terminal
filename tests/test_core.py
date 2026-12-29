@@ -67,6 +67,21 @@ class StoreTest(unittest.TestCase):
             self.assertEqual((st.sft_count, st.pretrain_count, st.total_count), (1, 0, 1))
             self.assertGreater(st.total_tokens, 0)
 
+    def test_two_store_instances_do_not_overwrite_each_other(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "dataset.jsonl"
+            first = Store(path)
+            first.add("sft", "问题一", "答案一")
+            stale = Store(path)
+            # 另一个实例在 stale 读取之后写入了一条
+            first.add("sft", "问题二", "答案二")
+            # stale 再写入时不能把刚写入的「问题二」覆盖掉
+            stale.add("sft", "问题三", "答案三")
+            self.assertEqual([e.prompt for e in Store(path).entries], ["问题一", "问题二", "问题三"])
+            first.add("sft", "问题四", "答案四")
+            stale.delete(1)
+            self.assertEqual([e.id for e in Store(path).entries], [2, 3, 4])
+
     def test_empty_and_corrupted(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "dataset.jsonl"

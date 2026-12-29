@@ -132,6 +132,8 @@ class Store:
         answer = answer.strip()
         if not prompt or not answer:
             raise StoreError("题目和答案都不能为空")
+        # 写入前先从磁盘重读，避免界面开着时覆盖外部导入的数据
+        self.load()
         entry = Entry(
             id=self.next_id(),
             type=entry_type,
@@ -148,6 +150,8 @@ class Store:
         return entry
 
     def delete(self, entry_id: int) -> bool:
+        # 删除前先从磁盘重读，避免界面开着时覆盖外部导入的数据
+        self.load()
         for i, entry in enumerate(self.entries):
             if entry.id == entry_id:
                 removed = self.entries.pop(i)

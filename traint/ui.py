@@ -389,9 +389,11 @@ class App:
 
     # -- 屏幕切换 / 提示 --
     def switch(self, screen: Screen) -> None:
+        self.store.load()
         self.screen = screen
 
     def back_to_menu(self) -> None:
+        self.store.load()
         self.screen = MenuScreen(self)
 
     def flash(self, text: str, kind: str = "ok") -> None:
@@ -902,6 +904,7 @@ class LibraryScreen(Screen):
 
     def __init__(self, app):
         super().__init__(app)
+        app.store.load()
         entries = app.store.entries
         self.sel = max(0, len(entries) - 1) if entries else 0
         self.scroll = 0
@@ -1052,6 +1055,7 @@ class ExportScreen(Screen):
 
     def __init__(self, app):
         super().__init__(app)
+        app.store.load()
         self.sel = 0
         self.hints = self.HINTS
 
