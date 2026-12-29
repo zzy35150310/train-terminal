@@ -15,7 +15,9 @@ from .tinymodel import (
     answer as tiny_answer,
     load_model,
     model_path_for,
+    save_model,
     train_model,
+    train_rl,
 )
 
 
@@ -77,7 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("formats", parents=[common], help="查看支持的导出格式")
 
-    sub.add_parser("train", parents=[common], help="用当前语料从零训练微型模型（不下载底座模型）")
+    sub.add_parser("train", parents=[common], help="用当前语料从零训练神经网络（监督学习，不下载底座模型）")
+    sub.add_parser("rl", parents=[common], help="用强化学习（GRPO 风格策略梯度）微调已训练模型")
     p = sub.add_parser("chat", parents=[common], help="和训练好的微型模型聊一句")
     p.add_argument("question", nargs="?", help="直接问一个问题；不填则进入连续问答")
 
@@ -210,6 +213,34 @@ def main(argv: list[str] | None = None) -> int:
             f"  语料 {model['source_count']} 条 → 问答对 {len(model['pairs'])} 个"
             f" · 隐藏层 {model['hidden_dim']} 个神经元 · 参数 {model['params']} 个"
             f" · 训练集准确率 {model['train_accuracy']:.0%}"
+        )
+        print(f"  模型文件：{model_path}")
+        print("  下一步：运行 train_terminal.py rl 做强化学习微调（或在界面选「6 强化学习」）")
+        return 0
+
+    if cmd == "rl":
+        try:
+            model = load_model(model_path)
+        except TinyModelError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        if model is None:
+            print("还没有监督训练好的模型。先运行：train_terminal.py train", file=sys.stderr)
+            return 1
+        try:
+            stats = train_rl(model)
+            save_model(model, model_path)
+        except TinyModelError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        print("强化学习完成（GRPO 风格策略梯度：采样答案 → 答对 +1 / 答错 0 → 组内相对优势更新策略）")
+        print(
+            f"  扰动题准确率 {stats['aug_before_detail']} ({stats['aug_before']:.1%})"
+            f" → {stats['aug_after_detail']} ({stats['aug_after']:.1%})"
+        )
+        print(
+            f"  原题准确率 {stats['orig_after_detail']} ({stats['orig_after']:.1%})"
+            f" · 采样 {stats['samples']} 条 · 最后一轮平均奖励 {stats['last_epoch_reward']:.3f}"
         )
         print(f"  模型文件：{model_path}")
         return 0

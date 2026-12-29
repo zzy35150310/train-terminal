@@ -330,3 +330,200 @@ def answer(model: dict, question: str) -> dict:
         "score": round(confidence, 2),
         "confidence": round(confidence, 2),
     }
+
+# ---------------------------------------------------------------------------
+# 强化学习微调：GRPO 风格的策略梯度（组内采样 + 相对优势）
+# ---------------------------------------------------------------------------
+
+RL_EPOCHS = 50
+RL_GROUP_SIZE = 12
+RL_LEARNING_RATE = 0.08
+RL_ANCHOR = 0.002
+RL_DROP_CHARS = 6
+RL_EVAL_PER_QUESTION = 5
+RL_SEED = 7
+RL_EVAL_SEED = 1
+
+RL_SYNONYMS = [
+    ("为什么", "为啥"),
+    ("为什么", "为何"),
+    ("怎么", "怎样"),
+    ("怎么", "如何"),
+    ("什么", "啥"),
+    ("能", "可以"),
+    ("你", "您"),
+    ("可以", "能"),
+    ("帮我看一下", "帮我看下"),
+    ("用一句话回答：", ""),
+    ("是不是", "是否"),
+    ("多少", "几"),
+]
+RL_PREFIXES = ["", "请问", "我想问下，", "问一下，"]
+RL_SUFFIXES = ["", "呢", "吗", "呀"]
+
+
+def augment_question(prompt: str, rng: random.Random, drop: int = RL_DROP_CHARS) -> str:
+    """生成一道扰动题：同义替换 + 加称呼/语气词 + 随机漏几个字（模拟不规范的提问）。"""
+    q = prompt.strip()
+    for old, new in RL_SYNONYMS:
+        if old in q and rng.random() < 0.5:
+            q = q.replace(old, new, 1)
+    q = rng.choice(RL_PREFIXES) + q + rng.choice(RL_SUFFIXES)
+    if drop and len(q) > 8:
+        for _ in range(min(drop, len(q) - 6)):
+            i = rng.randrange(1, len(q) - 1)
+            q = q[:i] + q[i + 1 :]
+    return q
+
+
+def _greedy_class(model: dict, feats: list[tuple[int, float]]) -> int:
+    _, probs = _forward(model, feats)
+    return max(range(len(probs)), key=lambda k: probs[k])
+
+
+def evaluate_augmented(model: dict, pairs: list[dict], per_question: int = RL_EVAL_PER_QUESTION) -> tuple[int, int]:
+    """在固定随机种子的扰动题上评估贪心策略准确率。"""
+    rng = random.Random(RL_EVAL_SEED)
+    correct = 0
+    total = 0
+    for idx, pair in enumerate(pairs):
+        for _ in range(per_question):
+            q = augment_question(pair["prompt"], rng)
+            feats = features_of(q)
+            if _greedy_class(model, feats) == idx:
+                correct += 1
+            total += 1
+    return correct, total
+
+
+def evaluate_original(model: dict, pairs: list[dict]) -> tuple[int, int]:
+    correct = 0
+    for idx, pair in enumerate(pairs):
+        if _greedy_class(model, features_of(pair["norm"])) == idx:
+            correct += 1
+    return correct, len(pairs)
+
+
+def train_rl(
+    model: dict,
+    epochs: int = RL_EPOCHS,
+    group_size: int = RL_GROUP_SIZE,
+    seed: int = RL_SEED,
+    lr: float = RL_LEARNING_RATE,
+    anchor: float = RL_ANCHOR,
+) -> dict:
+    """用强化学习（GRPO 风格策略梯度）微调已训练好的神经网络。
+
+    - 环境：每轮随机生成扰动题（同义替换、加请问/呢、随机漏字）
+    - 策略：现有网络对答案类别输出 softmax 概率，按概率采样一个答案
+    - 奖励：答对 +1，答错 0；同一题采样 group_size 次，组内标准化得到优势
+    - 更新：策略梯度上升 + 锚点正则（防止忘掉原来的问答），不使用标准答案做交叉熵
+    """
+    pairs = model.get("pairs") or []
+    if not pairs:
+        raise TinyModelError("还没有可微调的模型，请先做一次监督训练。")
+    n_pairs = len(pairs)
+    n_classes = len(model.get("w2") or [])
+    if n_classes < n_pairs:
+        raise TinyModelError("模型文件结构不对，请重新做一次监督训练。")
+
+    before_ok, before_total = evaluate_augmented(model, pairs)
+    before_orig_ok, before_orig_total = evaluate_original(model, pairs)
+
+    ref_w1 = [row[:] for row in model["w1"]]
+    ref_b1 = model["b1"][:]
+    ref_w2 = [row[:] for row in model["w2"]]
+    ref_b2 = model["b2"][:]
+
+    rng = random.Random(seed)
+    last_mean_reward = 0.0
+    for _epoch in range(epochs):
+        gw1 = _zero_matrix(HIDDEN_DIM, FEATURE_DIM)
+        gb1 = [0.0] * HIDDEN_DIM
+        gw2 = _zero_matrix(n_classes, HIDDEN_DIM)
+        gb2 = [0.0] * n_classes
+        epoch_reward = 0.0
+        epoch_samples = 0
+
+        for target, pair in enumerate(pairs):
+            prompt = augment_question(pair["prompt"], rng)
+            feats = features_of(prompt)
+            h, probs = _forward(model, feats)
+
+            sampled = []
+            rewards = []
+            for _ in range(group_size):
+                u = rng.random()
+                running = 0.0
+                action = n_classes - 1
+                for a, p in enumerate(probs):
+                    running += p
+                    if u <= running:
+                        action = a
+                        break
+                sampled.append(action)
+                rewards.append(1.0 if action == target else 0.0)
+                epoch_reward += rewards[-1]
+                epoch_samples += 1
+
+            mean = sum(rewards) / group_size
+            variance = sum((r - mean) ** 2 for r in rewards) / group_size
+            std = math.sqrt(variance) + 1e-6
+
+            # 策略梯度：逐样本累加 (onehot(action) - probs) * advantage / K
+            for action, reward in zip(sampled, rewards):
+                adv = (reward - mean) / std
+                dlogits = [0.0] * n_classes
+                for k in range(n_classes):
+                    dlogits[k] = ((1.0 if k == action else 0.0) - probs[k]) * adv / group_size
+                for k in range(n_classes):
+                    dk = dlogits[k]
+                    gb2[k] += dk
+                    row = gw2[k]
+                    for j in range(HIDDEN_DIM):
+                        row[j] += dk * h[j]
+                dh = [0.0] * HIDDEN_DIM
+                for k in range(n_classes):
+                    dk = dlogits[k]
+                    for j in range(HIDDEN_DIM):
+                        dh[j] += dk * model["w2"][k][j]
+                for j in range(HIDDEN_DIM):
+                    dz = dh[j] * (1.0 - h[j] * h[j])
+                    gb1[j] += dz
+                    row = gw1[j]
+                    for i, v in feats:
+                        row[i] += dz * v
+
+        inv_n = 1.0 / n_pairs
+        for j in range(HIDDEN_DIM):
+            model["b1"][j] += lr * gb1[j] * inv_n - anchor * (model["b1"][j] - ref_b1[j])
+            wrow = model["w1"][j]
+            for i in range(FEATURE_DIM):
+                wrow[i] += lr * gw1[j][i] * inv_n - anchor * (wrow[i] - ref_w1[j][i])
+        for k in range(n_classes):
+            model["b2"][k] += lr * gb2[k] * inv_n - anchor * (model["b2"][k] - ref_b2[k])
+            wrow = model["w2"][k]
+            for j in range(HIDDEN_DIM):
+                wrow[j] += lr * gw2[k][j] * inv_n - anchor * (wrow[j] - ref_w2[k][j])
+        last_mean_reward = epoch_reward / max(1, epoch_samples)
+
+    after_ok, after_total = evaluate_augmented(model, pairs)
+    after_orig_ok, after_orig_total = evaluate_original(model, pairs)
+    stats = {
+        "algorithm": "GRPO 风格策略梯度（组采样 + 组内相对优势）",
+        "trained_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "epochs": epochs,
+        "group_size": group_size,
+        "learning_rate": lr,
+        "samples": epochs * n_pairs * group_size,
+        "aug_before": round(before_ok / before_total, 3) if before_total else 0.0,
+        "aug_after": round(after_ok / after_total, 3) if after_total else 0.0,
+        "aug_before_detail": f"{before_ok}/{before_total}",
+        "aug_after_detail": f"{after_ok}/{after_total}",
+        "orig_before": round(before_orig_ok / before_orig_total, 3) if before_orig_total else 0.0,
+        "orig_after": round(after_orig_ok / after_orig_total, 3) if after_orig_total else 0.0,
+        "orig_after_detail": f"{after_orig_ok}/{after_orig_total}",
+        "last_epoch_reward": round(last_mean_reward, 3),
+    }
+    model["rl"] = stats
+    return stats

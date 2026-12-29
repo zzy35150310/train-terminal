@@ -196,10 +196,13 @@ class TuiSmokeTest(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             tui = TuiProc(data_path, out_dir)
             time.sleep(0.6)
-            tui.send("5", 0.3)  # 训练模型
+            tui.send("5", 0.3)  # 训练模型（监督学习）
             tui.send("\r", 0.8)  # 开始训练
             tui.send("\x1b", 0.3)  # 回主菜单
-            tui.send("6", 0.3)  # 试聊
+            tui.send("6", 0.3)  # 强化学习
+            tui.send("\r", 1.2)  # 开始强化学习
+            tui.send("\x1b", 0.3)  # 回主菜单
+            tui.send("7", 0.3)  # 试聊
             tui.send("你的名字叫什么", 0.3)
             tui.send("\r", 0.5)
             self.assertTrue((Path(td) / "tiny-model.json").exists())

@@ -16,6 +16,7 @@ from traint.tinymodel import (  # noqa: E402
     answer as tiny_answer,
     load_model,
     train_model,
+    train_rl,
 )
 
 
@@ -200,6 +201,15 @@ class TinyModelTest(unittest.TestCase):
             loaded = load_model(model_path)
             self.assertEqual(loaded["pairs"][0]["prompt"], "你的名字叫什么")
             self.assertEqual(len(loaded["w1"]), loaded["hidden_dim"])
+
+            # 强化学习微调：GRPO 风格策略梯度，保存统计信息
+            stats = train_rl(model, epochs=3, group_size=4)
+            self.assertEqual(stats["epochs"], 3)
+            self.assertEqual(stats["samples"], 3 * 2 * 4)
+            self.assertIn("aug_before", stats)
+            self.assertIn("aug_after", stats)
+            self.assertEqual(stats["orig_after"], 1.0)
+            self.assertIn("rl", model)
 
             empty = Store(Path(td) / "empty.jsonl")
             with self.assertRaises(TinyModelError):

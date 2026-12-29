@@ -16,7 +16,9 @@ from .tinymodel import (
     answer as tiny_answer,
     load_model,
     model_path_for,
+    save_model,
     train_model,
+    train_rl,
 )
 
 PAIR_ACCENT = 1
@@ -562,14 +564,15 @@ class App:
 
 class MenuScreen(Screen):
     title = "主菜单"
-    hints = "↑↓ 或 j/k 选择 · Enter 打开 · 数字键 1-6 直达 · q 退出"
+    hints = "↑↓ 或 j/k 选择 · Enter 打开 · 数字键 1-7 直达 · q 退出"
     ITEMS = [
         ("1", "预训练 · 拆句", "输入一句话，拆成「题目 → 答案」，练模型接着往下写"),
         ("2", "后训练 · 问答", "输入「问题 + 答案」，练模型一问一答"),
         ("3", "语料库", "查看、检查、删除已录入的语料"),
         ("4", "导出", "导出 mlx-lm / LLaMA-Factory 等框架能直接读的文件"),
-        ("5", "训练模型", "用当前语料从零训练一个微型模型（不下载底座模型）"),
-        ("6", "试聊", "问训练好的微型模型，看它怎么回答"),
+        ("5", "训练模型", "用当前语料从零训练神经网络（监督学习 + 反向传播）"),
+        ("6", "强化学习", "用策略梯度强化学习微调模型，提升同义改写/漏字鲁棒性"),
+        ("7", "试聊", "问训练好的模型，看它怎么回答、置信度多少"),
     ]
 
     def __init__(self, app):
@@ -614,7 +617,7 @@ class MenuScreen(Screen):
         if isinstance(key, str):
             if key in ("q", "Q"):
                 self.app.quit()
-            elif key in ("1", "2", "3", "4", "5", "6"):
+            elif key in ("1", "2", "3", "4", "5", "6", "7"):
                 self.open(int(key) - 1)
             elif key == "j":
                 self.sel = (self.sel + 1) % len(self.ITEMS)
@@ -643,6 +646,8 @@ class MenuScreen(Screen):
         elif index == 4:
             app.switch(TrainScreen(app))
         elif index == 5:
+            app.switch(RlScreen(app))
+        elif index == 6:
             app.switch(ChatScreen(app))
 
 
@@ -1108,6 +1113,16 @@ class TrainScreen(Screen):
                 f"学到 {len(m.get('pairs', []))} 个问答对 · 隐藏层 {m.get('hidden_dim', 0)} 个神经元"
                 f" · 参数 {m.get('params', 0)} 个 · 训练集准确率 {m.get('train_accuracy', 0):.0%}",
             )
+            rl = m.get("rl")
+            if rl and y + 2 < bottom - 1:
+                put(
+                    win,
+                    y + 1,
+                    2,
+                    f"强化学习：扰动题 {rl.get('aug_before', 0):.0%} → {rl.get('aug_after', 0):.0%}"
+                    f" · 原题 {rl.get('orig_after', 0):.0%}",
+                    col(PAIR_OK),
+                )
         else:
             put(win, y, 2, "还没有训练过。按 Enter 开始训练（一般几秒完成）。", col(PAIR_WARN))
         y += 2
@@ -1133,6 +1148,116 @@ class TrainScreen(Screen):
                 self.app.flash(f"训练失败：{exc}", "err")
                 return
             self.app.flash(f"训练完成：学到 {len(self.model['pairs'])} 个问答对，模型已保存", "ok")
+
+
+class RlScreen(Screen):
+    title = "强化学习"
+    HINTS = "Enter 开始强化学习 · Esc 返回主菜单"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.model_path = model_path_for(app.data_path)
+        self.model = None
+        self.error = None
+        self._reload()
+        self.hints = self.HINTS
+
+    def _reload(self):
+        try:
+            self.model = load_model(self.model_path)
+            self.error = None
+        except TinyModelError as exc:
+            self.model = None
+            self.error = str(exc)
+
+    def draw(self, win, top, bottom, width):
+        y = top
+        put(win, y, 2, "强化学习 · GRPO 风格策略梯度", curses.A_BOLD | col(PAIR_ACCENT))
+        y += 2
+        put(win, y, 2, "先监督训练出神经网络，再用强化学习微调：随机生成同义改写、漏字的扰动题，", curses.A_DIM)
+        y += 1
+        put(win, y, 2, "按概率采样答案，答对奖励 +1、答错 0，用组内相对优势做策略梯度更新。", curses.A_DIM)
+        y += 2
+        if self.error:
+            put(win, y, 2, f"模型文件有问题：{tu.truncate(self.error, max(10, width - 20))}", col(PAIR_ERR))
+        elif self.model is None:
+            put(win, y, 2, "还没有监督训练好的模型。", col(PAIR_WARN))
+            y += 1
+            put(win, y, 2, "请先回主菜单选「5 训练模型」按 Enter，再回来做强化学习。", curses.A_DIM)
+        else:
+            m = self.model
+            put(
+                win,
+                y,
+                2,
+                f"当前模型：{len(m.get('pairs', []))} 个问答对 · 参数 {m.get('params', 0)} 个"
+                f" · 监督准确率 {m.get('train_accuracy', 0):.0%}",
+            )
+            y += 2
+            rl = m.get("rl")
+            if rl:
+                put(
+                    win,
+                    y,
+                    2,
+                    f"上次强化学习：扰动题 {rl.get('aug_before_detail', '')} → {rl.get('aug_after_detail', '')}"
+                    f"（{rl.get('aug_before', 0):.0%} → {rl.get('aug_after', 0):.0%}）",
+                    col(PAIR_OK),
+                )
+                y += 1
+                put(
+                    win,
+                    y,
+                    2,
+                    f"原题 {rl.get('orig_after_detail', '')} · 采样 {rl.get('samples', 0)} 条"
+                    f" · 最后一轮平均奖励 {rl.get('last_epoch_reward', 0):.3f}",
+                    col(PAIR_OK),
+                )
+            else:
+                put(win, y, 2, "还没做过强化学习。按 Enter 开始。", col(PAIR_WARN))
+            y += 2
+            if y < bottom - 1:
+                put(win, y, 2, "按 Enter 开始强化学习（一般几秒完成）", curses.A_BOLD | col(PAIR_TITLE))
+                y += 1
+                put(win, y, 2, "训练完可以回主菜单选「7 试聊」直接问它。", curses.A_DIM)
+            return
+        y += 2
+        if y < bottom - 1:
+            put(win, y, 2, "回主菜单选「5 训练模型」→「6 强化学习」→「7 试聊」", curses.A_DIM)
+
+    def on_key(self, key):
+        if isinstance(key, str) and key in ("q", "b"):
+            self.app.back_to_menu()
+            return
+        if key == "\x1b":
+            self.app.back_to_menu()
+            return
+        if not is_enter(key):
+            return
+        self.app.store.load()
+        try:
+            model = load_model(self.model_path)
+        except TinyModelError as exc:
+            self.app.flash(f"读取模型失败：{exc}", "err")
+            return
+        if model is None:
+            self.app.flash("还没有监督训练好的模型，请先回主菜单选 5 训练模型", "warn")
+            return
+        if len(model.get("pairs", [])) != len(self.app.store.entries):
+            self.app.flash("语料有变化，请先回主菜单选 5 训练模型 重新做监督训练", "warn")
+            return
+        try:
+            stats = train_rl(model)
+            save_model(model, self.model_path)
+        except TinyModelError as exc:
+            self.app.flash(f"强化学习失败：{exc}", "err")
+            return
+        self.model = model
+        self.error = None
+        self.app.flash(
+            f"强化学习完成：扰动题 {stats['aug_before']:.0%} → {stats['aug_after']:.0%}，原题 {stats['orig_after']:.0%}",
+            "ok",
+        )
 
 
 class ChatScreen(Screen):
