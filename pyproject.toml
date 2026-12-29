@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "train-terminal"
+version = "1.0.0"
+description = "训练终端 · 语料工坊：在终端里为语言模型准备训练数据（预训练拆句 + 后训练问答），一键导出多种训练格式"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "zzy35150310" }]
+keywords = ["llm", "training-data", "tui", "curses", "chinese"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Environment :: Console :: Curses",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Natural Language :: Chinese (Simplified)",
+]
+
+[project.urls]
+Homepage = "https://github.com/zzy35150310/train-terminal"
+Repository = "https://github.com/zzy35150310/train-terminal"
+
+[project.scripts]
+train-terminal = "traint.cli:main"
+
+[tool.setuptools]
+packages = ["traint"]

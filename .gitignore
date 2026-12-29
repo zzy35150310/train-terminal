@@ -1,0 +1,14 @@
+# 本地数据与导出（只属于每台机器）
+data/
+exports/
+dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 系统
+.DS_Store
