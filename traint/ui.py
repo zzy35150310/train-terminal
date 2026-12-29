@@ -1086,9 +1086,9 @@ class TrainScreen(Screen):
         y = top
         put(win, y, 2, "训练模型 · 从零练一个微型模型", curses.A_BOLD | col(PAIR_ACCENT))
         y += 2
-        put(win, y, 2, "不用下载底座模型：直接拿当前语料训练「问答记忆 + 字符 3-gram」小模型。", curses.A_DIM)
+        put(win, y, 2, "不用下载底座模型：直接拿当前语料训练一个小型神经网络（字符特征 → 隐藏层 → softmax）。", curses.A_DIM)
         y += 1
-        put(win, y, 2, "它只会记住语料里学过的问答，问没学过的不会举一反三。", curses.A_DIM)
+        put(win, y, 2, "训练用反向传播和梯度下降，不是查表；置信度不够时会老实说没学过。", curses.A_DIM)
         y += 2
         st = self.app.store.stats()
         put(win, y, 2, f"当前语料：共 {st.total_count} 条（预训练 {st.pretrain_count} · 后训练 {st.sft_count}）")
@@ -1105,11 +1105,11 @@ class TrainScreen(Screen):
                 win,
                 y,
                 2,
-                f"学到 {len(m.get('pairs', []))} 个问答对 · 字符表 {m.get('vocab_size', 0)} 个"
-                f" · 字符上下文 {m.get('ngram_contexts', 0)} 个",
+                f"学到 {len(m.get('pairs', []))} 个问答对 · 隐藏层 {m.get('hidden_dim', 0)} 个神经元"
+                f" · 参数 {m.get('params', 0)} 个 · 训练集准确率 {m.get('train_accuracy', 0):.0%}",
             )
         else:
-            put(win, y, 2, "还没有训练过。按 Enter 开始训练（一般一两秒完成）。", col(PAIR_WARN))
+            put(win, y, 2, "还没有训练过。按 Enter 开始训练（一般几秒完成）。", col(PAIR_WARN))
         y += 2
         if y < bottom - 1:
             put(win, y, 2, "按 Enter 开始训练", curses.A_BOLD | col(PAIR_TITLE))
@@ -1188,10 +1188,10 @@ class ChatScreen(Screen):
             put(win, y, 2, "模型 ▸", curses.A_BOLD | col(PAIR_OK))
             y = put_runs(win, y, self.X, max(8, width - self.X - 2), [(res["answer"], col(PAIR_OK))], max_y=input_y) + 1
             if y <= input_y:
-                info = f"匹配方式：{res['mode']}"
-                if res.get("matched_prompt") and res["mode"] != "精确命中":
+                info = f"模型：{res['mode']} · 置信度 {res['score']:.0%}"
+                if res.get("matched_prompt") and res["mode"] == "神经网络预测":
                     mp = res["matched_prompt"].replace("\n", " ")
-                    info += f" · 最相近：{tu.truncate(mp, 24)}"
+                    info += f" · 最像：{tu.truncate(mp, 24)}"
                 put(win, min(y, input_y - 1), 2, tu.truncate(info, max(10, width - 4)), curses.A_DIM)
         put(win, input_y, 2, "问 ▸", curses.A_BOLD | col(PAIR_TITLE))
         self.cursor = draw_line_input(

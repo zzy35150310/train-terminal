@@ -205,10 +205,11 @@ def main(argv: list[str] | None = None) -> int:
         except TinyModelError as exc:
             print(f"错误：{exc}", file=sys.stderr)
             return 1
-        print("训练完成（从零训练的微型问答模型，未下载任何底座模型）")
+        print("训练完成（从零训练的小型神经网络，未下载任何底座模型）")
         print(
             f"  语料 {model['source_count']} 条 → 问答对 {len(model['pairs'])} 个"
-            f" · 字符表 {model['vocab_size']} 个 · 字符上下文 {model['ngram_contexts']} 个"
+            f" · 隐藏层 {model['hidden_dim']} 个神经元 · 参数 {model['params']} 个"
+            f" · 训练集准确率 {model['train_accuracy']:.0%}"
         )
         print(f"  模型文件：{model_path}")
         return 0
@@ -225,9 +226,9 @@ def main(argv: list[str] | None = None) -> int:
 
         def _show(q: str) -> None:
             res = tiny_answer(model, q)
-            print(f"模型 [{res['mode']}] ▸ {res['answer']}")
-            if res["matched_prompt"] and res["mode"] != "精确命中":
-                print(f"  （最相近的问题：{res['matched_prompt']}）")
+            print(f"模型 [{res['mode']} {res['score']:.0%}] ▸ {res['answer']}")
+            if res["matched_prompt"] and res["mode"] == "神经网络预测":
+                print(f"  （网络认为最像的问题：{res['matched_prompt']}）")
 
         if ns.question:
             _show(ns.question)
