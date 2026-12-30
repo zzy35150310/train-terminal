@@ -262,6 +262,13 @@ def train_model(store: Store, model_path: Path | None = None) -> dict:
         "params": HIDDEN_DIM * FEATURE_DIM + HIDDEN_DIM + n_classes * HIDDEN_DIM + n_classes,
         "vocab_size": len({ch for p in pairs for ch in p["norm"]}),
         "source_count": len(store.entries),
+        # 保存监督训练刚结束时的权重，强化学习每次都从这份基线出发（重复训练结果稳定）
+        "sft_baseline": {
+            "w1": [row[:] for row in params["w1"]],
+            "b1": params["b1"][:],
+            "w2": [row[:] for row in params["w2"]],
+            "b2": params["b2"][:],
+        },
         **params,
     }
     path = Path(model_path) if model_path else model_path_for(store.path)
@@ -426,6 +433,21 @@ def train_rl(
     n_classes = len(model.get("w2") or [])
     if n_classes < n_pairs:
         raise TinyModelError("模型文件结构不对，请重新做一次监督训练。")
+
+    # 每次都回到监督训练刚结束的基线权重再开始 RL，重复点击结果稳定、不会越训越漂
+    baseline = model.get("sft_baseline")
+    if baseline and baseline.get("w1") and baseline.get("w2"):
+        model["w1"] = [row[:] for row in baseline["w1"]]
+        model["b1"] = baseline["b1"][:]
+        model["w2"] = [row[:] for row in baseline["w2"]]
+        model["b2"] = baseline["b2"][:]
+    else:
+        model["sft_baseline"] = {
+            "w1": [row[:] for row in model["w1"]],
+            "b1": model["b1"][:],
+            "w2": [row[:] for row in model["w2"]],
+            "b2": model["b2"][:],
+        }
 
     before_ok, before_total = evaluate_augmented(model, pairs)
     before_orig_ok, before_orig_total = evaluate_original(model, pairs)

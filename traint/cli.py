@@ -40,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument(
         "--model",
         default=argparse.SUPPRESS,
-        help="微型模型文件路径（默认 data/tiny-model.json）",
+        help="神经网络模型文件路径（默认 data/tiny-model.json）",
     )
 
     parser = argparse.ArgumentParser(
@@ -79,9 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("formats", parents=[common], help="查看支持的导出格式")
 
-    sub.add_parser("train", parents=[common], help="用当前语料从零训练神经网络（监督学习，不下载底座模型）")
-    sub.add_parser("rl", parents=[common], help="用强化学习（GRPO 风格策略梯度）微调已训练模型")
-    p = sub.add_parser("chat", parents=[common], help="和训练好的微型模型聊一句")
+    sub.add_parser("train", parents=[common], help="监督训练：用当前语料从零训练神经网络（不下载底座模型）")
+    sub.add_parser("rl", parents=[common], help="强化学习：用 GRPO 风格策略梯度微调已训练模型")
+    p = sub.add_parser("chat", parents=[common], help="和训练好的神经网络聊一句")
     p.add_argument("question", nargs="?", help="直接问一个问题；不填则进入连续问答")
 
     return parser
@@ -267,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
         if not sys.stdin.isatty():
             print("请把问题直接跟在 chat 后面，例如：train_terminal.py chat \"你的名字叫什么\"", file=sys.stderr)
             return 2
-        print("和微型模型试聊：输入问题后回车，输入 q 退出。")
+        print("和神经网络试聊：输入问题后按回车（Enter），输入 q 退出。")
         while True:
             try:
                 q = input("你 ▸ ").strip()

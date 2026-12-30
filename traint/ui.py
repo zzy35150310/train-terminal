@@ -408,6 +408,15 @@ class App:
     def flash(self, text: str, kind: str = "ok") -> None:
         self.message = (text, kind)
 
+    def show_busy(self, text: str) -> None:
+        """阻塞训练开始前先刷新一行提示，避免界面像卡死一样没反应。"""
+        try:
+            h, _w = self.stdscr.getmaxyx()
+            put_row(self.stdscr, h - 2, " ● " + text, curses.A_BOLD | col(PAIR_WARN))
+            self.stdscr.refresh()
+        except curses.error:
+            pass
+
     def quit(self) -> None:
         self.running = False
 
@@ -564,15 +573,15 @@ class App:
 
 class MenuScreen(Screen):
     title = "主菜单"
-    hints = "↑↓ 或 j/k 选择 · Enter 打开 · 数字键 1-7 直达 · q 退出"
+    hints = "↑↓/jk 选择 · Enter（回车）打开 · 数字键 1-7 直达 · Esc 返回 · q 退出"
     ITEMS = [
         ("1", "预训练 · 拆句", "输入一句话，拆成「题目 → 答案」，练模型接着往下写"),
         ("2", "后训练 · 问答", "输入「问题 + 答案」，练模型一问一答"),
         ("3", "语料库", "查看、检查、删除已录入的语料"),
         ("4", "导出", "导出 mlx-lm / LLaMA-Factory 等框架能直接读的文件"),
-        ("5", "训练模型", "用当前语料从零训练神经网络（监督学习 + 反向传播）"),
-        ("6", "强化学习", "用策略梯度强化学习微调模型，提升同义改写/漏字鲁棒性"),
-        ("7", "试聊", "问训练好的模型，看它怎么回答、置信度多少"),
+        ("5", "训练模型（监督）", "从零训练神经网络：字符特征 → 隐藏层 → softmax"),
+        ("6", "强化学习（RL）", "策略梯度微调：采样答案、按奖励更新，提升改写/漏字鲁棒性"),
+        ("7", "试聊", "输入问题，看训练好的神经网络怎么回答、置信度多少"),
     ]
 
     def __init__(self, app):
@@ -1063,7 +1072,7 @@ class LibraryScreen(Screen):
 
 
 # ---------------------------------------------------------------------------
-# 训练模型 & 试聊（从零训练的微型模型）
+# 监督训练、强化学习 & 试聊（从零训练的神经网络）
 # ---------------------------------------------------------------------------
 
 
@@ -1089,7 +1098,7 @@ class TrainScreen(Screen):
 
     def draw(self, win, top, bottom, width):
         y = top
-        put(win, y, 2, "训练模型 · 从零练一个微型模型", curses.A_BOLD | col(PAIR_ACCENT))
+        put(win, y, 2, "训练模型 · 从零训练神经网络（监督学习）", curses.A_BOLD | col(PAIR_ACCENT))
         y += 2
         put(win, y, 2, "不用下载底座模型：直接拿当前语料训练一个小型神经网络（字符特征 → 隐藏层 → softmax）。", curses.A_DIM)
         y += 1
@@ -1127,9 +1136,9 @@ class TrainScreen(Screen):
             put(win, y, 2, "还没有训练过。按 Enter 开始训练（一般几秒完成）。", col(PAIR_WARN))
         y += 2
         if y < bottom - 1:
-            put(win, y, 2, "按 Enter 开始训练", curses.A_BOLD | col(PAIR_TITLE))
+            put(win, y, 2, "按 Enter（回车键）开始训练", curses.A_BOLD | col(PAIR_TITLE))
             y += 1
-            put(win, y, 2, "训练完可以回主菜单选「6 试聊」直接问它。", curses.A_DIM)
+            put(win, y, 2, "训练完回主菜单选「6 强化学习」微调，再选「7 试聊」问它。", curses.A_DIM)
 
     def on_key(self, key):
         if isinstance(key, str) and key in ("q", "b"):
@@ -1140,6 +1149,7 @@ class TrainScreen(Screen):
             return
         if is_enter(key):
             self.app.store.load()
+            self.app.show_busy("正在训练神经网络，请稍候（约几秒）...")
             try:
                 self.model = train_model(self.app.store, self.model_path)
                 self.error = None
@@ -1217,7 +1227,7 @@ class RlScreen(Screen):
                 put(win, y, 2, "还没做过强化学习。按 Enter 开始。", col(PAIR_WARN))
             y += 2
             if y < bottom - 1:
-                put(win, y, 2, "按 Enter 开始强化学习（一般几秒完成）", curses.A_BOLD | col(PAIR_TITLE))
+                put(win, y, 2, "按 Enter（回车键）开始强化学习（一般几秒完成）", curses.A_BOLD | col(PAIR_TITLE))
                 y += 1
                 put(win, y, 2, "训练完可以回主菜单选「7 试聊」直接问它。", curses.A_DIM)
             return
@@ -1246,6 +1256,7 @@ class RlScreen(Screen):
         if len(model.get("pairs", [])) != len(self.app.store.entries):
             self.app.flash("语料有变化，请先回主菜单选 5 训练模型 重新做监督训练", "warn")
             return
+        self.app.show_busy("正在进行强化学习，请稍候（约几秒）...")
         try:
             stats = train_rl(model)
             save_model(model, self.model_path)
@@ -1262,7 +1273,7 @@ class RlScreen(Screen):
 
 class ChatScreen(Screen):
     title = "试聊"
-    HINTS = "输入问题 · Enter 发送 · Esc 返回主菜单"
+    HINTS = "输入问题 · Enter（回车）发送 · Esc 返回主菜单"
     X = 10
 
     def __init__(self, app):
@@ -1285,7 +1296,7 @@ class ChatScreen(Screen):
 
     def draw(self, win, top, bottom, width):
         y = top
-        put(win, y, 2, "试聊 · 和微型模型一问一答", curses.A_BOLD | col(PAIR_ACCENT))
+        put(win, y, 2, "试聊 · 和训练好的神经网络一问一答", curses.A_BOLD | col(PAIR_ACCENT))
         y += 2
         if self.error:
             put(win, y, 2, f"模型文件有问题：{tu.truncate(self.error, max(10, width - 20))}", col(PAIR_ERR))
@@ -1325,7 +1336,7 @@ class ChatScreen(Screen):
             self.X,
             max(8, width - self.X - 2),
             self.inp,
-            placeholder="输入问题，回车发送；Esc 返回",
+            placeholder="输入问题，按 Enter（回车）发送；Esc 返回",
         )
 
     def on_key(self, key):
