@@ -133,6 +133,14 @@ def put_row(win, y: int, text: str, attr: int = 0) -> None:
         pass
 
 
+def flush_keys() -> None:
+    """丢弃终端里排队但还没处理的按键（防止训练完成后把连按的回车当成新一轮训练）。"""
+    try:
+        curses.flushinp()
+    except curses.error:
+        pass
+
+
 def put_runs(
     win,
     y: int,
@@ -1148,15 +1156,18 @@ class TrainScreen(Screen):
             self.app.back_to_menu()
             return
         if is_enter(key):
+            flush_keys()
             self.app.store.load()
-            self.app.show_busy("正在训练神经网络，请稍候（约几秒）...")
+            self.app.show_busy("正在训练神经网络（约 6 秒），请稍候，不要连续按回车...")
             try:
                 self.model = train_model(self.app.store, self.model_path)
                 self.error = None
             except TinyModelError as exc:
                 self.error = str(exc)
                 self.app.flash(f"训练失败：{exc}", "err")
+                flush_keys()
                 return
+            flush_keys()
             self.app.flash(f"训练完成：学到 {len(self.model['pairs'])} 个问答对，模型已保存", "ok")
 
 
@@ -1256,13 +1267,16 @@ class RlScreen(Screen):
         if len(model.get("pairs", [])) != len(self.app.store.entries):
             self.app.flash("语料有变化，请先回主菜单选 5 训练模型 重新做监督训练", "warn")
             return
-        self.app.show_busy("正在进行强化学习，请稍候（约几秒）...")
+        flush_keys()
+        self.app.show_busy("正在进行强化学习（约 4 秒），请稍候，不要连续按回车...")
         try:
             stats = train_rl(model)
             save_model(model, self.model_path)
         except TinyModelError as exc:
             self.app.flash(f"强化学习失败：{exc}", "err")
+            flush_keys()
             return
+        flush_keys()
         self.model = model
         self.error = None
         self.app.flash(
